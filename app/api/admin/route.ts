@@ -10,7 +10,9 @@ import {
 
 async function isAdmin() {
   const session = await getServerSession(authOptions);
-  return session?.user?.email?.toLowerCase() === process.env.ADMIN_EMAIL?.toLowerCase();
+  const userEmail = session?.user?.email?.trim().toLowerCase();
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  return Boolean(userEmail && adminEmail && userEmail === adminEmail);
 }
 
 export async function GET() {
@@ -44,6 +46,10 @@ export async function POST(req: Request) {
   if (!year || !url) {
     return NextResponse.json({ error: 'Thiếu năm hoặc link' }, { status: 400 });
   }
+  if (!/^https:\/\/docs\.google\.com\/spreadsheets\/d\/[a-zA-Z0-9-_]+/.test(String(url).trim())) {
+    return NextResponse.json({ error: 'Link phải là đường dẫn Google Sheets hợp lệ' }, { status: 400 });
+  }
+  
   await upsertYearConfig(year, url, Boolean(isDefault));
   return NextResponse.json({ ok: true });
 }

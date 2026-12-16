@@ -11,6 +11,7 @@ import {
   ExternalLink,
   FileSpreadsheet,
   Folder,
+  FolderOpen,
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,6 +19,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  X,
 } from 'lucide-react';
 import type { SheetTab, SheetItem } from './api/sheets/route';
 
@@ -29,6 +31,7 @@ interface YearOption {
 function formatEmbedUrl(rawUrl: string, minimal: boolean): string {
   try {
     const url = new URL(rawUrl);
+    if (url.protocol !== 'https:') return 'about:blank';
     if (minimal) {
       url.searchParams.set('rm', 'minimal');
     } else {
@@ -36,7 +39,7 @@ function formatEmbedUrl(rawUrl: string, minimal: boolean): string {
     }
     return url.toString();
   } catch {
-    return rawUrl;
+    return 'about:blank';
   }
 }
 
@@ -87,7 +90,7 @@ export default function SheetPortalPage() {
       setYears(data.years || []);
       if (data.activeYear) setSelectedYear(data.activeYear);
 
-      if (loadedTabs.length > 0) {
+      if (loadedTabs.length > 0 && loadedTabs.length <= 5) {
         setOpenTabs({ [loadedTabs[0].title]: true });
       } else {
         setOpenTabs({});
@@ -99,30 +102,14 @@ export default function SheetPortalPage() {
     }
   };
 
-useEffect(() => {
-  if (status === 'authenticated') {
-    if (window.location.search.includes('error=')) {
-      window.history.replaceState({}, '', '/');
+  useEffect(() => {
+    if (status === 'authenticated') {
+      if (window.location.search.includes('error=')) {
+        window.history.replaceState({}, '', '/');
+      }
+      fetchSheets();
     }
-    fetchSheets();
-  }
-}, [status]);
-
-useEffect(() => {
-  if (status !== 'authenticated') return;
-  const onFocus = () => {
-    checkPermissionOrSignOut();
-  };
-  window.addEventListener('focus', onFocus);
-  return () => window.removeEventListener('focus', onFocus);
-}, [status]);
-
-  const handleYearChange = (newYear: string) => {
-    setSelectedYear(newYear);
-    setSelected(null);
-    setOpenGroups({});
-    fetchSheets(newYear);
-  };
+  }, [status]);
 
   const checkPermissionOrSignOut = async () => {
     try {
@@ -136,6 +123,22 @@ useEffect(() => {
     } catch {
       return true;
     }
+  };
+
+  useEffect(() => {
+    if (status !== 'authenticated') return;
+    const onFocus = () => {
+      checkPermissionOrSignOut();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [status]);
+
+  const handleYearChange = (newYear: string) => {
+    setSelectedYear(newYear);
+    setSelected(null);
+    setOpenGroups({});
+    fetchSheets(newYear);
   };
 
   const handleSelectSheet = async (tab: string, group: string, item: SheetItem) => {
@@ -165,10 +168,13 @@ useEffect(() => {
       .filter((tab) => tab.groups.length > 0);
   }, [tabs, search]);
 
+  const userInitial = (user?.name || user?.email || 'U').charAt(0).toUpperCase();
+
   if (status === 'loading') {
     return (
-      <div className="flex h-screen items-center justify-center bg-slate-50 text-sm text-slate-500">
-        Đang tải dữ liệu...
+      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-slate-50 text-sm text-slate-500">
+        <RefreshCw className="h-6 w-6 animate-spin text-[#0b3366]" />
+        <span>Đang tải DataHub PPGM...</span>
       </div>
     );
   }
@@ -178,7 +184,6 @@ useEffect(() => {
     return (
       <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50/50 to-slate-200 p-4">
         <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xl">
-          {/* Thanh nhấn màu thương hiệu PPJ Group */}
           <div className="h-2 w-full bg-gradient-to-r from-[#0b3366] via-[#0b3366] to-[#b91c1c]" />
 
           <div className="p-8 text-center">
@@ -209,7 +214,6 @@ useEffect(() => {
               onClick={() => signIn('google', { callbackUrl: '/' })}
               className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-slate-400 hover:bg-slate-50 active:scale-[0.99]"
             >
-              {/* Biểu tượng Google */}
               <svg className="h-5 w-5" viewBox="0 0 24 24">
                 <path
                   fill="#4285F4"
@@ -235,6 +239,12 @@ useEffect(() => {
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Hệ thống nội bộ — Yêu cầu tài khoản được cấp quyền</span>
             </div>
+
+            <div className="mt-2">
+              <Link href="/privacy" className="text-xs text-slate-400 underline hover:text-slate-600">
+                Chính sách bảo mật
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -243,40 +253,48 @@ useEffect(() => {
 
   // GIAO DIỆN CHÍNH 2 CỘT
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-50 text-slate-800">
+    <div className="flex h-screen w-screen overflow-hidden bg-slate-100 text-slate-800">
       {sidebarOpen && (
-        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-200 bg-white">
-          <div className="flex items-center justify-between border-b border-slate-200 px-2 py-2.5">
-            <button onClick={() => window.location.reload()} title="Tải lại trang" className="flex items-center gap-2 overflow-hidden text-left transition hover:opacity-80">
+        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-200 border-t-2 border-t-[#0b3366] bg-white shadow-sm">
+          {/* Header Sidebar */}
+          <div className="flex h-12 items-center justify-between border-b border-slate-100 px-3">
+            <button
+              onClick={() => window.location.reload()}
+              title="Tải lại trang"
+              className="flex items-center gap-2 overflow-hidden text-left transition hover:opacity-80"
+            >
               <img src="/logo.png" alt="Logo" className="h-6 w-auto shrink-0 object-contain" />
-              <span className="truncate font-semibold text-slate-900">DataHub PPGM</span>
+              <span className="truncate text-sm font-bold tracking-tight text-[#0b3366]">
+                DataHub PPGM
+              </span>
             </button>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5">
               <button
                 onClick={() => fetchSheets(selectedYear)}
                 title="Làm mới dữ liệu"
-                className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-[#0b3366]"
               >
-                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-[#0b3366]' : ''}`} />
               </button>
               <button
                 onClick={() => setSidebarOpen(false)}
                 title="Thu gọn menu"
-                className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               >
                 <PanelLeftClose className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          <div className="space-y-2 border-b border-slate-100 p-2.5">
+          {/* Bộ lọc Năm & Tìm kiếm */}
+          <div className="space-y-2 border-b border-slate-100 bg-slate-50/50 p-2.5">
             {years.length > 0 && (
-              <div className="flex items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs transition focus-within:border-[#0b3366]">
                 <Calendar className="h-4 w-4 shrink-0 text-[#0b3366]" />
                 <select
                   value={selectedYear}
                   onChange={(e) => handleYearChange(e.target.value)}
-                  className="w-full bg-transparent text-sm font-medium text-slate-700 outline-none"
+                  className="w-full cursor-pointer bg-transparent text-xs font-semibold text-slate-700 outline-none"
                 >
                   {years.map((y) => (
                     <option key={y.year} value={y.year}>
@@ -288,22 +306,36 @@ useEffect(() => {
             )}
 
             <div className="relative">
-              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
+              <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm nhanh sheet..."
-                className="w-full rounded-md border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-3 text-sm outline-none focus:border-[#0b3366] focus:bg-white"
+                placeholder="Tìm nhanh bảng tính..."
+                className="w-full rounded-lg border border-slate-200 bg-white py-1.5 pl-8 pr-7 text-xs outline-none transition placeholder:text-slate-400 focus:border-[#0b3366]"
               />
+              {search && (
+                <button
+                  onClick={() => setSearch('')}
+                  title="Xóa tìm kiếm"
+                  className="absolute right-2 top-1.5 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
           </div>
 
-          <nav className="flex-1 overflow-y-auto p-2 text-sm">
+          {/* Cây thư mục 3 cấp */}
+          <nav className="flex-1 overflow-y-auto p-2 text-[13px]">
             {loading && tabs.length === 0 ? (
-              <p className="p-3 text-slate-400">Đang tải danh sách...</p>
+              <div className="space-y-2 p-2">
+                <div className="h-7 animate-pulse rounded-md bg-slate-100" />
+                <div className="h-7 animate-pulse rounded-md bg-slate-100" />
+                <div className="h-7 animate-pulse rounded-md bg-slate-100" />
+              </div>
             ) : filteredTabs.length === 0 ? (
-              <p className="p-3 text-slate-400">Không tìm thấy mục phù hợp.</p>
+              <p className="p-4 text-center text-xs text-slate-400">Không tìm thấy mục phù hợp.</p>
             ) : (
               filteredTabs.map((tab) => {
                 const isTabOpen = search ? true : Boolean(openTabs[tab.title]);
@@ -313,10 +345,10 @@ useEffect(() => {
                       onClick={() =>
                         setOpenTabs((prev) => ({ ...prev, [tab.title]: !prev[tab.title] }))
                       }
-                      className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-semibold text-slate-800 hover:bg-slate-100"
+                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left font-semibold text-slate-800 transition hover:bg-slate-100"
                     >
                       {isTabOpen ? (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-slate-400" />
+                        <ChevronDown className="h-4 w-4 shrink-0 text-[#0b3366]" />
                       ) : (
                         <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
                       )}
@@ -324,7 +356,7 @@ useEffect(() => {
                     </button>
 
                     {isTabOpen && (
-                      <div className="ml-3 border-l border-slate-200 pl-2">
+                      <div className="ml-3 mt-0.5 border-l border-slate-200 pl-2">
                         {tab.groups.map((group) => {
                           const groupKey = `${tab.title}::${group.title}`;
                           const isGroupOpen = search ? true : Boolean(openGroups[groupKey]);
@@ -337,27 +369,39 @@ useEffect(() => {
                                     [groupKey]: !prev[groupKey],
                                   }))
                                 }
-                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left font-medium text-slate-700 hover:bg-slate-100"
+                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-medium text-slate-700 transition hover:bg-slate-100"
                               >
-                                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                {isGroupOpen ? (
+                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                ) : (
+                                  <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                                )}
                                 <span className="truncate">{group.title}</span>
                               </button>
 
                               {isGroupOpen && (
-                                <div className="ml-3 border-l border-slate-200 pl-2">
+                                <div className="ml-2.5 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2">
                                   {group.items.map((item, idx) => {
-                                    const isActive = selected?.item.url === item.url;
+                                    const isActive =
+                                      selected?.item.url === item.url &&
+                                      selected?.group === group.title;
                                     return (
                                       <button
                                         key={`${item.name}-${idx}`}
-                                        onClick={() => handleSelectSheet(tab.title, group.title, item)}
-                                        className={`mt-0.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left transition ${
+                                        onClick={() =>
+                                          handleSelectSheet(tab.title, group.title, item)
+                                        }
+                                        className={`flex w-full items-center gap-2 rounded-r-md border-l-2 px-2 py-1.5 text-left text-xs transition ${
                                           isActive
-                                            ? 'bg-emerald-50 font-medium text-emerald-700'
-                                            : 'text-slate-600 hover:bg-slate-100'
+                                            ? 'border-[#0b3366] bg-blue-50/80 font-semibold text-[#0b3366]'
+                                            : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
                                         }`}
                                       >
-                                        <FileSpreadsheet className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                                        <FileSpreadsheet
+                                          className={`h-3.5 w-3.5 shrink-0 ${
+                                            isActive ? 'text-[#0b3366]' : 'text-emerald-600'
+                                          }`}
+                                        />
                                         <span className="truncate">{item.name}</span>
                                       </button>
                                     );
@@ -375,46 +419,58 @@ useEffect(() => {
             )}
           </nav>
 
-          <div className="flex items-center justify-between border-t border-slate-200 px-3 py-2 text-xs text-slate-500">
-            <span className="truncate" title={user?.email || ''}>
-              {user?.name || user?.email}
-            </span>
+          {/* Footer User */}
+          <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/60 px-3 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b3366] text-xs font-bold text-white">
+                {userInitial}
+              </div>
+              <div className="min-w-0">
+                <p className="truncate text-xs font-medium text-slate-800">
+                  {user?.name || 'Người dùng'}
+                </p>
+                <p className="truncate text-[11px] text-slate-400">{user?.email}</p>
+              </div>
+            </div>
             <button
               onClick={() => signOut()}
               title="Đăng xuất"
-              className="rounded p-1 hover:bg-slate-100 hover:text-red-600"
+              className="shrink-0 rounded-md p-1.5 text-slate-400 transition hover:bg-red-50 hover:text-red-600"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </aside>
       )}
 
-      <main className="flex flex-1 flex-col overflow-hidden">
-        <header className="flex h-11 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 text-sm">
+      {/* KHUNG BÊN PHẢI */}
+      <main className="flex flex-1 flex-col overflow-hidden border-t-2 border-t-[#0b3366]">
+        <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 text-sm shadow-2xs">
           <div className="flex items-center gap-2 overflow-hidden">
             {!sidebarOpen && (
               <button
                 onClick={() => setSidebarOpen(true)}
                 title="Mở menu"
-                className="rounded p-1.5 text-slate-500 hover:bg-slate-100"
+                className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-[#0b3366]"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
             {selected ? (
-              <div className="flex items-center gap-1.5 truncate text-slate-600">
-                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-700">
+              <div className="flex items-center gap-1.5 truncate text-xs text-slate-500 sm:text-sm">
+                <span className="rounded-md bg-[#0b3366] px-2 py-0.5 text-xs font-semibold text-white">
                   {selectedYear}
                 </span>
-                <span>{selected.tab}</span>
-                <span>/</span>
-                <span>{selected.group}</span>
-                <span>/</span>
-                <span className="font-semibold text-slate-900">{selected.item.name}</span>
+                <span className="hidden truncate sm:inline">{selected.tab}</span>
+                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 sm:inline" />
+                <span className="hidden truncate md:inline">{selected.group}</span>
+                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 md:inline" />
+                <span className="truncate font-semibold text-slate-900">{selected.item.name}</span>
               </div>
             ) : (
-              <span className="text-slate-400">Chọn một trang tính ở thanh bên trái để bắt đầu</span>
+              <span className="text-xs text-slate-400 sm:text-sm">
+                Chọn một trang tính ở thanh bên trái để bắt đầu
+              </span>
             )}
           </div>
 
@@ -423,15 +479,15 @@ useEffect(() => {
               <>
                 <button
                   onClick={() => setMinimalMode((v) => !v)}
-                  className="rounded border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
                 >
                   {minimalMode ? 'Hiện đầy đủ công cụ' : 'Thu gọn Sheet'}
                 </button>
                 <a
-                  href={selected.item.url}
+                  href={formatEmbedUrl(selected.item.url, false)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+                  className="flex items-center gap-1.5 rounded-lg bg-[#0b3366] px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-[#092952]"
                 >
                   <span>Mở tab mới</span>
                   <ExternalLink className="h-3.5 w-3.5" />
@@ -442,7 +498,7 @@ useEffect(() => {
             {user?.isAdmin && (
               <Link
                 href="/admin"
-                className="flex items-center gap-1 rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100"
               >
                 <Settings className="h-3.5 w-3.5" />
                 <span>Quản trị</span>
@@ -456,12 +512,30 @@ useEffect(() => {
             <iframe
               key={`${selected.item.url}-${minimalMode}`}
               src={formatEmbedUrl(selected.item.url, minimalMode)}
-              className="h-full w-full border-0"
+              className="h-full w-full border-0 bg-white"
               title={selected.item.name}
             />
           ) : (
-            <div className="flex h-full items-center justify-center text-sm text-slate-400">
-              Chưa có Google Sheet nào được chọn
+            <div className="flex h-full items-center justify-center p-6">
+              <div className="max-w-md rounded-2xl border border-slate-200/80 bg-white p-8 text-center shadow-sm">
+                <img
+                  src="/logo.png"
+                  alt="PPJ Group"
+                  className="mx-auto mb-4 h-12 w-auto object-contain"
+                />
+                <h2 className="text-base font-bold text-slate-900">
+                  Xin chào{user?.name ? `, ${user.name}` : ''}!
+                </h2>
+                <p className="mt-1.5 text-sm text-slate-500">
+                  Chọn một bảng tính từ danh mục bên trái để xem và thao tác trực tiếp tại đây.
+                </p>
+                {selectedYear && (
+                  <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-[#0b3366]">
+                    <Calendar className="h-3.5 w-3.5" />
+                    <span>Đang mở dữ liệu Năm {selectedYear}</span>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

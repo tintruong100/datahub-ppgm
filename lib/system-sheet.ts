@@ -28,13 +28,42 @@ export interface AllowedUser {
   note: string;
 }
 
+// Ghi đè trước, chỉ xóa các dòng thừa phía dưới (không xóa trắng cả bảng trước khi ghi)
+async function writeTableSafely(
+  sheetName: string,
+  newRows: string[][],
+  oldRowCount: number,
+  endColLetter: string
+) {
+  const sysId = process.env.SYSTEM_SHEET_ID!;
+  const sheets = getSheetsClient();
+
+  if (newRows.length > 0) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: sysId,
+      range: `${sheetName}!A2`,
+      valueInputOption: 'RAW',
+      requestBody: { values: newRows },
+    });
+  }
+
+  if (oldRowCount > newRows.length) {
+    const startClearRow = 2 + newRows.length;
+    const endClearRow = 1 + oldRowCount;
+    await sheets.spreadsheets.values.clear({
+      spreadsheetId: sysId,
+      range: `${sheetName}!A${startClearRow}:${endColLetter}${endClearRow}`,
+    });
+  }
+}
+
 export async function getYearConfigs(): Promise<YearConfig[]> {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return [];
   const sheets = getSheetsClient();
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sysId,
-    range: 'Config!A2:C50',
+    range: 'Config!A2:C100',
   });
   const rows = res.data.values || [];
   return rows
@@ -63,8 +92,6 @@ export async function resolveTargetSheet(requestedYear?: string | null) {
 }
 
 export async function upsertYearConfig(year: string, url: string, setAsDefault: boolean) {
-  const sysId = process.env.SYSTEM_SHEET_ID!;
-  const sheets = getSheetsClient();
   const configs = await getYearConfigs();
   const cleanYear = year.trim();
   const cleanUrl = url.trim();
@@ -91,15 +118,12 @@ export async function upsertYearConfig(year: string, url: string, setAsDefault: 
   }
 
   updated.sort((a, b) => b.year.localeCompare(a.year));
-  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Config!A2:C50' });
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: sysId,
-    range: 'Config!A2',
-    valueInputOption: 'USER_ENTERED',
-    requestBody: {
-      values: updated.map((c) => [c.year, c.url, c.isDefault ? 'TRUE' : '']),
-    },
-  });
+  await writeTableSafely(
+    'Config',
+    updated.map((c) => [c.year, c.url, c.isDefault ? 'TRUE' : '']),
+    configs.length,
+    'C'
+  );
 }
 
 // --- QUẢN LÝ NGƯỜI ĐƯỢC XEM (TAB USERS) ---
@@ -110,7 +134,7 @@ export async function getAllowedUsers(): Promise<AllowedUser[]> {
     const sheets = getSheetsClient();
     const res = await sheets.spreadsheets.values.get({
       spreadsheetId: sysId,
-      range: 'Users!A2:B200',
+      range: 'Users!A2:B1000',
     });
     return (res.data.values || [])
       .filter((r) => r[0])
@@ -126,45 +150,38 @@ export async function getAllowedUsers(): Promise<AllowedUser[]> {
 export async function isEmailAllowed(email?: string | null): Promise<boolean> {
   if (!email) return false;
   const clean = email.trim().toLowerCase();
-  if (clean === process.env.ADMIN_EMAIL?.trim().toLowerCase()) return true;
+  const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
+  if (clean && adminEmail && clean === adminEmail) return true;
   const users = await getAllowedUsers();
   return users.some((u) => u.email === clean);
 }
 
 export async function addAllowedUser(email: string, note: string) {
-  const sysId = process.env.SYSTEM_SHEET_ID!;
-  const sheets = getSheetsClient();
   const users = await getAllowedUsers();
   const cleanEmail = email.trim().toLowerCase();
 
   const filtered = users.filter((u) => u.email !== cleanEmail);
   filtered.push({ email: cleanEmail, note: note.trim() });
 
-  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Users!A2:B200' });
-  await sheets.spreadsheets.values.update({
-    spreadsheetId: sysId,
-    range: 'Users!A2',
-    valueInputOption: 'USER_ENTERED',
-    requestBody: { values: filtered.map((u) => [u.email, u.note]) },
-  });
+  await writeTableSafely(
+    'Users',
+    filtered.map((u) => [u.email, u.note]),
+    users.length,
+    'B'
+  );
 }
 
 export async function removeAllowedUser(email: string) {
-  const sysId = process.env.SYSTEM_SHEET_ID!;
-  const sheets = getSheetsClient();
   const users = await getAllowedUsers();
   const cleanEmail = email.trim().toLowerCase();
   const filtered = users.filter((u) => u.email !== cleanEmail);
 
-  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Users!A2:B200' });
-  if (filtered.length > 0) {
-    await sheets.spreadsheets.values.update({
-      spreadsheetId: sysId,
-      range: 'Users!A2',
-      valueInputOption: 'USER_ENTERED',
-      requestBody: { values: filtered.map((u) => [u.email, u.note]) },
-    });
-  }
+  await writeTableSafely(
+    'Users',
+    filtered.map((u) => [u.email, u.note]),
+    users.length,
+    'B'
+  );
 }
 
 export async function appendLoginLog(email: string, name: string, role: string) {
@@ -176,7 +193,7 @@ export async function appendLoginLog(email: string, name: string, role: string) 
     await sheets.spreadsheets.values.append({
       spreadsheetId: sysId,
       range: 'Logs!A:D',
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: 'RAW',
       requestBody: { values: [[now, email, name, role]] },
     });
   } catch (err) {
