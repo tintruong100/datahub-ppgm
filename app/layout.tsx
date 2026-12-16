@@ -6,6 +6,7 @@ import AuthProvider from '@/components/AuthProvider';
 const inter = Inter({ subsets: ['latin', 'vietnamese'] });
 
 export const metadata: Metadata = {
+  metadataBase: new URL('https://datahub-ppgm.vercel.app'),
   title: 'DataHub PPGM',
   description: 'Cổng truy cập bảng tính Google Sheets tập trung',
 };
