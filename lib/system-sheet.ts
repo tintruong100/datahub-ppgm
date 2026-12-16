@@ -23,16 +23,19 @@ export interface YearConfig {
   isDefault: boolean;
 }
 
+export interface AllowedUser {
+  email: string;
+  note: string;
+}
+
 export async function getYearConfigs(): Promise<YearConfig[]> {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return [];
-
   const sheets = getSheetsClient();
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sysId,
     range: 'Config!A2:C50',
   });
-
   const rows = res.data.values || [];
   return rows
     .filter((r) => r[0] && r[1])
@@ -46,17 +49,13 @@ export async function getYearConfigs(): Promise<YearConfig[]> {
 
 export async function resolveTargetSheet(requestedYear?: string | null) {
   const configs = await getYearConfigs();
-  if (configs.length === 0) {
-    return { activeConfig: null, years: [] };
-  }
-
+  if (configs.length === 0) return { activeConfig: null, years: [] };
   const currentYear = new Date().getFullYear().toString();
   const activeConfig =
     (requestedYear ? configs.find((c) => c.year === requestedYear) : null) ||
     configs.find((c) => c.isDefault) ||
     configs.find((c) => c.year === currentYear) ||
     configs[0];
-
   return {
     activeConfig,
     years: configs.map((c) => ({ year: c.year, isDefault: c.isDefault })),
@@ -67,12 +66,11 @@ export async function upsertYearConfig(year: string, url: string, setAsDefault: 
   const sysId = process.env.SYSTEM_SHEET_ID!;
   const sheets = getSheetsClient();
   const configs = await getYearConfigs();
-
   const cleanYear = year.trim();
   const cleanUrl = url.trim();
   const existingIdx = configs.findIndex((c) => c.year === cleanYear);
 
-  let updated = configs.map((c) => ({
+  const updated = configs.map((c) => ({
     year: c.year,
     url: c.url,
     isDefault: setAsDefault ? false : c.isDefault,
@@ -92,14 +90,8 @@ export async function upsertYearConfig(year: string, url: string, setAsDefault: 
     });
   }
 
-  // Sắp xếp năm mới nhất lên trên hoặc tăng dần tùy ý (ở đây xếp giảm dần)
   updated.sort((a, b) => b.year.localeCompare(a.year));
-
-  await sheets.spreadsheets.values.clear({
-    spreadsheetId: sysId,
-    range: 'Config!A2:C50',
-  });
-
+  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Config!A2:C50' });
   await sheets.spreadsheets.values.update({
     spreadsheetId: sysId,
     range: 'Config!A2',
@@ -110,10 +102,74 @@ export async function upsertYearConfig(year: string, url: string, setAsDefault: 
   });
 }
 
+// --- QUẢN LÝ NGƯỜI ĐƯỢC XEM (TAB USERS) ---
+export async function getAllowedUsers(): Promise<AllowedUser[]> {
+  const sysId = process.env.SYSTEM_SHEET_ID;
+  if (!sysId) return [];
+  try {
+    const sheets = getSheetsClient();
+    const res = await sheets.spreadsheets.values.get({
+      spreadsheetId: sysId,
+      range: 'Users!A2:B200',
+    });
+    return (res.data.values || [])
+      .filter((r) => r[0])
+      .map((r) => ({
+        email: String(r[0]).trim().toLowerCase(),
+        note: String(r[1] || '').trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function isEmailAllowed(email?: string | null): Promise<boolean> {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  if (clean === process.env.ADMIN_EMAIL?.trim().toLowerCase()) return true;
+  const users = await getAllowedUsers();
+  return users.some((u) => u.email === clean);
+}
+
+export async function addAllowedUser(email: string, note: string) {
+  const sysId = process.env.SYSTEM_SHEET_ID!;
+  const sheets = getSheetsClient();
+  const users = await getAllowedUsers();
+  const cleanEmail = email.trim().toLowerCase();
+
+  const filtered = users.filter((u) => u.email !== cleanEmail);
+  filtered.push({ email: cleanEmail, note: note.trim() });
+
+  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Users!A2:B200' });
+  await sheets.spreadsheets.values.update({
+    spreadsheetId: sysId,
+    range: 'Users!A2',
+    valueInputOption: 'USER_ENTERED',
+    requestBody: { values: filtered.map((u) => [u.email, u.note]) },
+  });
+}
+
+export async function removeAllowedUser(email: string) {
+  const sysId = process.env.SYSTEM_SHEET_ID!;
+  const sheets = getSheetsClient();
+  const users = await getAllowedUsers();
+  const cleanEmail = email.trim().toLowerCase();
+  const filtered = users.filter((u) => u.email !== cleanEmail);
+
+  await sheets.spreadsheets.values.clear({ spreadsheetId: sysId, range: 'Users!A2:B200' });
+  if (filtered.length > 0) {
+    await sheets.spreadsheets.values.update({
+      spreadsheetId: sysId,
+      range: 'Users!A2',
+      valueInputOption: 'USER_ENTERED',
+      requestBody: { values: filtered.map((u) => [u.email, u.note]) },
+    });
+  }
+}
+
 export async function appendLoginLog(email: string, name: string, role: string) {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return;
-
   try {
     const sheets = getSheetsClient();
     const now = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
@@ -131,15 +187,11 @@ export async function appendLoginLog(email: string, name: string, role: string) 
 export async function getAdminDashboardData() {
   const sysId = process.env.SYSTEM_SHEET_ID!;
   const sheets = getSheetsClient();
-
-  const [configs, logsRes] = await Promise.all([
+  const [configs, users, logsRes] = await Promise.all([
     getYearConfigs(),
-    sheets.spreadsheets.values.get({
-      spreadsheetId: sysId,
-      range: 'Logs!A2:D100',
-    }),
+    getAllowedUsers(),
+    sheets.spreadsheets.values.get({ spreadsheetId: sysId, range: 'Logs!A2:D100' }),
   ]);
-
   const logs = (logsRes.data.values || []).reverse();
-  return { configs, logs };
+  return { configs, users, logs };
 }

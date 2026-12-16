@@ -1,6 +1,6 @@
 import type { NextAuthOptions } from 'next-auth';
 import GoogleProvider from 'next-auth/providers/google';
-import { appendLoginLog } from './system-sheet';
+import { appendLoginLog, isEmailAllowed } from './system-sheet';
 
 export const authOptions: NextAuthOptions = {
   providers: [
@@ -9,20 +9,31 @@ export const authOptions: NextAuthOptions = {
       clientSecret: process.env.GOOGLE_CLIENT_SECRET!,
     }),
   ],
+  pages: {
+    signIn: '/',
+    error: '/',
+  },
   session: {
     strategy: 'jwt',
     maxAge: 30 * 24 * 60 * 60,
   },
   callbacks: {
     async signIn({ user }) {
-      const role = user.email === process.env.ADMIN_EMAIL ? 'Admin' : 'User';
-      await appendLoginLog(user.email || '', user.name || '', role);
+      const allowed = await isEmailAllowed(user.email);
+      if (!allowed) {
+        await appendLoginLog(user.email || '', user.name || '', 'Từ chối (Chưa cấp quyền)');
+        return false; // Chặn không cho vào
+      }
+      const isAdmin = user.email?.toLowerCase() === process.env.ADMIN_EMAIL?.toLowerCase();
+      await appendLoginLog(user.email || '', user.name || '', isAdmin ? 'Admin' : 'User');
       return true;
     },
     async session({ session }) {
       if (session.user) {
-        (session.user as { isAdmin?: boolean }).isAdmin =
-          session.user.email === process.env.ADMIN_EMAIL;
+        const allowed = await isEmailAllowed(session.user.email);
+        (session.user as { isAdmin?: boolean; isRevoked?: boolean }).isAdmin =
+          session.user.email?.toLowerCase() === process.env.ADMIN_EMAIL?.toLowerCase();
+        (session.user as { isRevoked?: boolean }).isRevoked = !allowed;
       }
       return session;
     },
