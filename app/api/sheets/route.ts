@@ -1,23 +1,66 @@
-import { google } from 'googleapis';
 import { NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
-import { isEmailAllowed, resolveTargetSheet } from '@/lib/system-sheet';
+import {
+  getSheetsClient,
+  isEmailAllowed,
+  resolveTargetFactory,
+} from '@/lib/system-sheet';
 
-
-export interface SheetItem {
+export interface TreeNode {
+  id: string;
   name: string;
-  url: string;
+  url?: string; // Có url => file bảng tính; không có url => thư mục
+  note?: string;
+  children?: TreeNode[];
 }
 
-export interface SheetGroup {
-  title: string;
-  items: SheetItem[];
-}
+function buildTreeFromRows(rows: string[][]): TreeNode[] {
+  const root: TreeNode[] = [];
+  const folderMap = new Map<string, TreeNode>();
 
-export interface SheetTab {
-  title: string;
-  groups: SheetGroup[];
+  rows.forEach((row, rowIndex) => {
+    const c1 = String(row[0] || '').trim();
+    const c2 = String(row[1] || '').trim();
+    const c3 = String(row[2] || '').trim();
+    const name = String(row[3] || '').trim();
+    const url = String(row[4] || '').trim();
+    const note = String(row[5] || '').trim();
+    const visibleRaw = String(row[6] ?? 'TRUE').trim().toUpperCase();
+
+    // Bỏ qua dòng thiếu tên/link hoặc link không phải https
+    if (!name || !url || !url.startsWith('https://')) return;
+    // Bỏ qua dòng đã bỏ tích cột G (Hiển thị)
+    if (visibleRaw === 'FALSE' || visibleRaw === '0' || visibleRaw === 'NO') return;
+
+    const folderParts = [c1, c2, c3].filter(Boolean);
+    let currentList = root;
+    let currentPath = '';
+
+    for (const part of folderParts) {
+      currentPath = currentPath ? `${currentPath}::${part}` : part;
+      let folderNode = folderMap.get(currentPath);
+      if (!folderNode) {
+        folderNode = {
+          id: `folder:${currentPath}`,
+          name: part,
+          children: [],
+        };
+        folderMap.set(currentPath, folderNode);
+        currentList.push(folderNode);
+      }
+      currentList = folderNode.children!;
+    }
+
+    currentList.push({
+      id: `file:${currentPath}:${name}:${rowIndex}`,
+      name,
+      url,
+      note: note || undefined,
+    });
+  });
+
+  return root;
 }
 
 export async function GET(req: Request) {
@@ -26,84 +69,82 @@ export async function GET(req: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-
   try {
     const { searchParams } = new URL(req.url);
+    const requestedFactory = searchParams.get('factory');
     const requestedYear = searchParams.get('year');
 
-    const { activeConfig, years } = await resolveTargetSheet(requestedYear);
-    if (!activeConfig) {
-      return NextResponse.json({ activeYear: '', years: [], tabs: [] });
+    const { activeFactory, factories } = await resolveTargetFactory(requestedFactory);
+    if (!activeFactory) {
+      return NextResponse.json({
+        factories: [],
+        activeFactory: '',
+        activeFactoryName: '',
+        years: [],
+        activeYear: '',
+        tree: [],
+      });
     }
 
-    const auth = new google.auth.GoogleAuth({
-      credentials: {
-        client_email: process.env.GOOGLE_CLIENT_EMAIL,
-        private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-      },
-      scopes: ['https://www.googleapis.com/auth/spreadsheets.readonly'],
-    });
+    const sheets = getSheetsClient(true);
+    const spreadsheetId = activeFactory.sheetId;
 
-    const sheets = google.sheets({ version: 'v4', auth });
-    const spreadsheetId = activeConfig.sheetId;
-
-    // 1. Lấy danh sách tên các Tab (Mục cha tổng)
+    // 1. Lấy danh sách tên các tab (mỗi tab là 1 năm)
     const meta = await sheets.spreadsheets.get({
       spreadsheetId,
       fields: 'sheets.properties.title',
     });
 
-    const tabTitles =
-      meta.data.sheets?.map((s) => s.properties?.title).filter((t): t is string => Boolean(t)) || [];
+    const years = (meta.data.sheets || [])
+      .map((s) => s.properties?.title?.trim())
+      .filter((t): t is string => Boolean(t))
+      .sort((a, b) => b.localeCompare(a, 'vi', { numeric: true }));
 
-    if (tabTitles.length === 0) {
-      return NextResponse.json({ activeYear: activeConfig.year, years, tabs: [] });
+    if (years.length === 0) {
+      return NextResponse.json({
+        factories,
+        activeFactory: activeFactory.sheetId,
+        activeFactoryName: activeFactory.name,
+        years: [],
+        activeYear: '',
+        tree: [],
+      });
     }
 
-    // 2. Lấy dữ liệu từ hàng 2 trở xuống (A2:AZ) cho toàn bộ các Tab
-    const ranges = tabTitles.map((title) => `'${title}'!A2:AZ1000`);
-    const batchRes = await sheets.spreadsheets.values.batchGet({
+    const currentYear = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+    }).format(new Date());
+
+    const activeYear =
+      (requestedYear && years.includes(requestedYear) ? requestedYear : null) ||
+      years.find((y) => y === currentYear) ||
+      years.find((y) => y.includes(currentYear)) ||
+      years[0];
+
+    // 2. Đọc dữ liệu từ hàng 3 (bỏ qua A1 chứa link folder và hàng 2 là tiêu đề)
+    const escapedTab = activeYear.replace(/'/g, "''");
+    const valuesRes = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      ranges,
+      range: `'${escapedTab}'!A3:G1000`,
     });
 
-    const valueRanges = batchRes.data.valueRanges || [];
-
-    // 3. Parse theo cặp 2 cột (Cột chẵn = Tên hiển thị, Cột lẻ = Link)
-    const tabs: SheetTab[] = tabTitles.map((title, tabIndex) => {
-      const rows = valueRanges[tabIndex]?.values || [];
-      if (rows.length === 0) return { title, groups: [] };
-
-      const headerRow = rows[0] || [];
-      const groups: SheetGroup[] = [];
-
-      for (let col = 0; col < headerRow.length; col += 2) {
-        const groupTitle = headerRow[col]?.trim();
-        if (!groupTitle) continue;
-
-        const items: SheetItem[] = [];
-        for (let r = 1; r < rows.length; r++) {
-          const name = rows[r]?.[col]?.trim();
-          const url = rows[r]?.[col + 1]?.trim();
-
-          if (name && url) {
-            items.push({ name, url });
-          }
-        }
-
-        groups.push({ title: groupTitle, items });
-      }
-
-      return { title, groups };
-    });
+    const rows = (valuesRes.data.values || []) as string[][];
+    const tree = buildTreeFromRows(rows);
 
     return NextResponse.json({
-      activeYear: activeConfig.year,
+      factories,
+      activeFactory: activeFactory.sheetId,
+      activeFactoryName: activeFactory.name,
       years,
-      tabs,
+      activeYear,
+      tree,
     });
   } catch (error) {
-    console.error('Lỗi đọc Google Sheet:', error);
-    return NextResponse.json({ error: 'Không thể tải dữ liệu từ Sheet tổng' }, { status: 500 });
+    console.error('Lỗi đọc Google Sheet nhà máy:', error);
+    return NextResponse.json(
+      { error: 'Không thể tải dữ liệu từ file Sheet nhà máy' },
+      { status: 500 }
+    );
   }
 }

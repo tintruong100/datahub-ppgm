@@ -5,9 +5,11 @@ import { useSession, signIn, signOut } from 'next-auth/react';
 import Link from 'next/link';
 import {
   AlertCircle,
+  Building2,
   Calendar,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
   ExternalLink,
   FileSpreadsheet,
   Folder,
@@ -21,14 +23,24 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
-import type { SheetTab, SheetItem } from './api/sheets/route';
+import type { TreeNode } from './api/sheets/route';
 
-interface YearOption {
-  year: string;
+interface FactoryOption {
+  name: string;
+  sheetId: string;
   isDefault: boolean;
 }
 
-function formatEmbedUrl(rawUrl: string, minimal: boolean): string {
+interface SelectedSheet {
+  path: string[];
+  node: TreeNode;
+}
+
+function formatEmbedUrl(
+  rawUrl: string,
+  minimal: boolean,
+  userEmail?: string | null
+): string {
   try {
     const url = new URL(rawUrl);
     if (url.protocol !== 'https:') return 'about:blank';
@@ -37,34 +49,60 @@ function formatEmbedUrl(rawUrl: string, minimal: boolean): string {
     } else {
       url.searchParams.delete('rm');
     }
+    if (userEmail) {
+      url.searchParams.set('authuser', userEmail);
+    }
     return url.toString();
   } catch {
     return 'about:blank';
   }
 }
 
+function filterTree(nodes: TreeNode[], query: string): TreeNode[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return nodes;
+
+  const result: TreeNode[] = [];
+  for (const node of nodes) {
+    const nameMatch =
+      node.name.toLowerCase().includes(q) ||
+      (node.note ? node.note.toLowerCase().includes(q) : false);
+
+    if (node.children) {
+      const matchedChildren = filterTree(node.children, q);
+      if (nameMatch) {
+        result.push(node);
+      } else if (matchedChildren.length > 0) {
+        result.push({ ...node, children: matchedChildren });
+      }
+    } else if (nameMatch) {
+      result.push(node);
+    }
+  }
+  return result;
+}
+
 export default function SheetPortalPage() {
   const { data: session, status } = useSession();
   const user = session?.user as
-    | { name?: string | null; email?: string | null; isAdmin?: boolean }
+    | { name?: string | null; email?: string | null; image?: string | null; isAdmin?: boolean }
     | undefined;
 
   const [accessDenied, setAccessDenied] = useState(false);
-  const [tabs, setTabs] = useState<SheetTab[]>([]);
-  const [years, setYears] = useState<YearOption[]>([]);
+  const [factories, setFactories] = useState<FactoryOption[]>([]);
+  const [selectedFactory, setSelectedFactory] = useState<string>('');
+  const [activeFactoryName, setActiveFactoryName] = useState<string>('');
+  const [years, setYears] = useState<string[]>([]);
   const [selectedYear, setSelectedYear] = useState<string>('');
+  const [tree, setTree] = useState<TreeNode[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [minimalMode, setMinimalMode] = useState(true);
+  const [avatarError, setAvatarError] = useState(false);
 
-  const [openTabs, setOpenTabs] = useState<Record<string, boolean>>({});
-  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
-  const [selected, setSelected] = useState<{
-    tab: string;
-    group: string;
-    item: SheetItem;
-  } | null>(null);
+  const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState<SelectedSheet | null>(null);
 
   useEffect(() => {
     if (typeof window !== 'undefined' && window.location.search.includes('AccessDenied')) {
@@ -72,28 +110,38 @@ export default function SheetPortalPage() {
     }
   }, []);
 
-  const fetchSheets = async (yearParam?: string) => {
+  const fetchSheets = async (
+    factoryParam?: string,
+    yearParam?: string,
+    preserveOpenState = false
+  ) => {
     setLoading(true);
     try {
-      const endpoint = yearParam
-        ? `/api/sheets?year=${encodeURIComponent(yearParam)}`
-        : '/api/sheets';
-      const res = await fetch(endpoint, { cache: 'no-store' });
+      const params = new URLSearchParams();
+      if (factoryParam) params.set('factory', factoryParam);
+      if (yearParam) params.set('year', yearParam);
+      const qs = params.toString();
+      const res = await fetch(qs ? `/api/sheets?${qs}` : '/api/sheets', {
+        cache: 'no-store',
+      });
+
       if (res.status === 401) {
         await signOut({ callbackUrl: '/?error=AccessDenied' });
         return;
       }
+
       const data = await res.json();
+      const loadedTree: TreeNode[] = data.tree || [];
 
-      const loadedTabs: SheetTab[] = data.tabs || [];
-      setTabs(loadedTabs);
+      setFactories(data.factories || []);
+      if (data.activeFactory) setSelectedFactory(data.activeFactory);
+      if (data.activeFactoryName !== undefined) setActiveFactoryName(data.activeFactoryName);
       setYears(data.years || []);
-      if (data.activeYear) setSelectedYear(data.activeYear);
+      setSelectedYear(data.activeYear || '');
+      setTree(loadedTree);
 
-      if (loadedTabs.length > 0 && loadedTabs.length <= 5) {
-        setOpenTabs({ [loadedTabs[0].title]: true });
-      } else {
-        setOpenTabs({});
+      if (!preserveOpenState) {
+        setOpenFolders({});
       }
     } catch (err) {
       console.error(err);
@@ -134,45 +182,105 @@ export default function SheetPortalPage() {
     return () => window.removeEventListener('focus', onFocus);
   }, [status]);
 
+  const handleFactoryChange = (newFactory: string) => {
+    setSelectedFactory(newFactory);
+    setSelectedYear('');
+    setSelected(null);
+    setOpenFolders({});
+    fetchSheets(newFactory, undefined, false);
+  };
+
   const handleYearChange = (newYear: string) => {
     setSelectedYear(newYear);
     setSelected(null);
-    setOpenGroups({});
-    fetchSheets(newYear);
+    setOpenFolders({});
+    fetchSheets(selectedFactory, newYear, false);
   };
 
-  const handleSelectSheet = async (tab: string, group: string, item: SheetItem) => {
+  const handleSelectSheet = async (path: string[], node: TreeNode) => {
     const ok = await checkPermissionOrSignOut();
     if (!ok) return;
-    setSelected({ tab, group, item });
+    setSelected({ path, node });
+    if (typeof window !== 'undefined' && window.innerWidth < 768) {
+      setSidebarOpen(false);
+    }
   };
 
-  const filteredTabs = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return tabs;
-    return tabs
-      .map((tab) => ({
-        ...tab,
-        groups: tab.groups
-          .map((group) => ({
-            ...group,
-            items: group.items.filter(
-              (item) =>
-                item.name.toLowerCase().includes(q) ||
-                group.title.toLowerCase().includes(q) ||
-                tab.title.toLowerCase().includes(q)
-            ),
-          }))
-          .filter((group) => group.items.length > 0),
-      }))
-      .filter((tab) => tab.groups.length > 0);
-  }, [tabs, search]);
+  const toggleFolder = (id: string) => {
+    setOpenFolders((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
+  const filteredTree = useMemo(() => filterTree(tree, search), [tree, search]);
   const userInitial = (user?.name || user?.email || 'U').charAt(0).toUpperCase();
+
+  // Render đệ quy 1 -> 4 cấp
+  const renderNodes = (nodes: TreeNode[], parentPath: string[], depth: number) => {
+    return nodes.map((node) => {
+      const isFolder = Boolean(node.children);
+
+      if (isFolder) {
+        const isOpen = search.trim() ? true : Boolean(openFolders[node.id]);
+        return (
+          <div key={node.id} className={depth === 0 ? 'mb-1' : 'mt-0.5'}>
+            <button
+              onClick={() => toggleFolder(node.id)}
+              className={`flex w-full items-center gap-1.5 rounded-lg px-2 py-2 text-left transition hover:bg-slate-100 md:py-1.5 ${
+                depth === 0
+                  ? 'font-semibold text-slate-800'
+                  : 'text-xs font-medium text-slate-700'
+              }`}
+            >
+              {depth === 0 ? (
+                isOpen ? (
+                  <ChevronDown className="h-4 w-4 shrink-0 text-[#0b3366]" />
+                ) : (
+                  <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
+                )
+              ) : isOpen ? (
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              ) : (
+                <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              )}
+              <span className="truncate">{node.name}</span>
+            </button>
+
+            {isOpen && node.children && node.children.length > 0 && (
+              <div className="ml-3 mt-0.5 border-l border-slate-200 pl-2">
+                {renderNodes(node.children, [...parentPath, node.name], depth + 1)}
+              </div>
+            )}
+          </div>
+        );
+      }
+
+      const isActive =
+        selected?.node.url === node.url && selected?.node.id === node.id;
+
+      return (
+        <button
+          key={node.id}
+          onClick={() => handleSelectSheet(parentPath, node)}
+          title={node.note ? `${node.name} — ${node.note}` : node.name}
+          className={`flex w-full items-center gap-2 rounded-r-md border-l-2 px-2 py-2 text-left text-xs transition md:py-1.5 ${
+            isActive
+              ? 'border-[#0b3366] bg-blue-50/80 font-semibold text-[#0b3366]'
+              : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+          }`}
+        >
+          <FileSpreadsheet
+            className={`h-3.5 w-3.5 shrink-0 ${
+              isActive ? 'text-[#0b3366]' : 'text-emerald-600'
+            }`}
+          />
+          <span className="truncate">{node.name}</span>
+        </button>
+      );
+    });
+  };
 
   if (status === 'loading') {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-slate-50 text-sm text-slate-500">
+      <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-slate-50 text-sm text-slate-500">
         <RefreshCw className="h-6 w-6 animate-spin text-[#0b3366]" />
         <span>Đang tải DataHub PPGM...</span>
       </div>
@@ -182,22 +290,19 @@ export default function SheetPortalPage() {
   // MÀN HÌNH ĐĂNG NHẬP
   if (status === 'unauthenticated') {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50/50 to-slate-200 p-4">
+      <div className="flex min-h-dvh items-center justify-center bg-gradient-to-br from-slate-100 via-blue-50/50 to-slate-200 p-4">
         <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-xl">
           <div className="h-2 w-full bg-gradient-to-r from-[#0b3366] via-[#0b3366] to-[#b91c1c]" />
-
           <div className="p-8 text-center">
             <img
               src="/logo.png"
               alt="PPJ Group"
               className="mx-auto mb-5 h-14 w-auto object-contain"
             />
-
             <h1 className="text-xl font-bold tracking-tight text-slate-900">DataHub PPGM</h1>
             <p className="mt-1.5 text-sm text-slate-500">
               Cổng Dữ Liệu & Bảng Tính Tập Trung
             </p>
-
             <div className="my-6 border-t border-slate-100" />
 
             {accessDenied && (
@@ -215,22 +320,10 @@ export default function SheetPortalPage() {
               className="flex w-full items-center justify-center gap-3 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-700 shadow-sm transition hover:border-slate-400 hover:bg-slate-50 active:scale-[0.99]"
             >
               <svg className="h-5 w-5" viewBox="0 0 24 24">
-                <path
-                  fill="#4285F4"
-                  d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                />
-                <path
-                  fill="#34A853"
-                  d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                />
-                <path
-                  fill="#FBBC05"
-                  d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                />
-                <path
-                  fill="#EA4335"
-                  d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                />
+                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
+                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
               </svg>
               <span>Đăng nhập bằng Google</span>
             </button>
@@ -239,7 +332,6 @@ export default function SheetPortalPage() {
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Hệ thống nội bộ — Yêu cầu tài khoản được cấp quyền</span>
             </div>
-
             <div className="mt-2">
               <Link href="/privacy" className="text-xs text-slate-400 underline hover:text-slate-600">
                 Chính sách bảo mật
@@ -253,9 +345,17 @@ export default function SheetPortalPage() {
 
   // GIAO DIỆN CHÍNH 2 CỘT
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-100 text-slate-800">
+    <div className="relative flex h-dvh w-screen overflow-hidden bg-slate-100 text-slate-800">
+      {/* Nền mờ trên điện thoại */}
       {sidebarOpen && (
-        <aside className="flex w-72 shrink-0 flex-col border-r border-slate-200 border-t-2 border-t-[#0b3366] bg-white shadow-sm">
+        <div
+          onClick={() => setSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[1px] md:hidden"
+        />
+      )}
+
+      {sidebarOpen && (
+        <aside className="fixed inset-x-0 top-0 z-40 flex max-h-[80dvh] w-full shrink-0 flex-col rounded-b-2xl border-b border-slate-200 border-t-2 border-t-[#0b3366] bg-white shadow-xl md:static md:max-h-none md:w-72 md:rounded-none md:border-b-0 md:border-r md:shadow-sm">
           {/* Header Sidebar */}
           <div className="flex h-12 items-center justify-between border-b border-slate-100 px-3">
             <button
@@ -270,9 +370,10 @@ export default function SheetPortalPage() {
             </button>
             <div className="flex items-center gap-0.5">
               <button
-                onClick={() => fetchSheets(selectedYear)}
+                onClick={() => fetchSheets(selectedFactory, selectedYear, true)}
+                disabled={loading}
                 title="Làm mới dữ liệu"
-                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-[#0b3366]"
+                className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-[#0b3366] disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-[#0b3366]' : ''}`} />
               </button>
@@ -281,13 +382,31 @@ export default function SheetPortalPage() {
                 title="Thu gọn menu"
                 className="rounded-md p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               >
-                <PanelLeftClose className="h-4 w-4" />
+                <ChevronUp className="h-4 w-4 md:hidden" />
+                <PanelLeftClose className="hidden h-4 w-4 md:block" />
               </button>
             </div>
           </div>
 
-          {/* Bộ lọc Năm & Tìm kiếm */}
+          {/* 2 Ô chọn: Nhà máy & Năm + Tìm kiếm */}
           <div className="space-y-2 border-b border-slate-100 bg-slate-50/50 p-2.5">
+            {factories.length > 0 && (
+              <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs transition focus-within:border-[#0b3366]">
+                <Building2 className="h-4 w-4 shrink-0 text-[#0b3366]" />
+                <select
+                  value={selectedFactory}
+                  onChange={(e) => handleFactoryChange(e.target.value)}
+                  className="w-full cursor-pointer bg-transparent text-xs font-semibold text-slate-700 outline-none"
+                >
+                  {factories.map((f) => (
+                    <option key={f.sheetId} value={f.sheetId}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {years.length > 0 && (
               <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 shadow-2xs transition focus-within:border-[#0b3366]">
                 <Calendar className="h-4 w-4 shrink-0 text-[#0b3366]" />
@@ -297,8 +416,8 @@ export default function SheetPortalPage() {
                   className="w-full cursor-pointer bg-transparent text-xs font-semibold text-slate-700 outline-none"
                 >
                   {years.map((y) => (
-                    <option key={y.year} value={y.year}>
-                      Năm {y.year} {y.isDefault ? '(Mặc định)' : ''}
+                    <option key={y} value={y}>
+                      Năm {y}
                     </option>
                   ))}
                 </select>
@@ -326,105 +445,41 @@ export default function SheetPortalPage() {
             </div>
           </div>
 
-          {/* Cây thư mục 3 cấp */}
+          {/* Cây thư mục 1 -> 4 cấp */}
           <nav className="flex-1 overflow-y-auto p-2 text-[13px]">
-            {loading && tabs.length === 0 ? (
+            {loading && tree.length === 0 ? (
               <div className="space-y-2 p-2">
                 <div className="h-7 animate-pulse rounded-md bg-slate-100" />
                 <div className="h-7 animate-pulse rounded-md bg-slate-100" />
                 <div className="h-7 animate-pulse rounded-md bg-slate-100" />
               </div>
-            ) : filteredTabs.length === 0 ? (
-              <p className="p-4 text-center text-xs text-slate-400">Không tìm thấy mục phù hợp.</p>
+            ) : filteredTree.length === 0 ? (
+              <p className="p-4 text-center text-xs text-slate-400">
+                {factories.length === 0
+                  ? 'Chưa có nhà máy nào trong tab Factories.'
+                  : 'Không tìm thấy mục phù hợp.'}
+              </p>
             ) : (
-              filteredTabs.map((tab) => {
-                const isTabOpen = search ? true : Boolean(openTabs[tab.title]);
-                return (
-                  <div key={tab.title} className="mb-1">
-                    <button
-                      onClick={() =>
-                        setOpenTabs((prev) => ({ ...prev, [tab.title]: !prev[tab.title] }))
-                      }
-                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left font-semibold text-slate-800 transition hover:bg-slate-100"
-                    >
-                      {isTabOpen ? (
-                        <ChevronDown className="h-4 w-4 shrink-0 text-[#0b3366]" />
-                      ) : (
-                        <ChevronRight className="h-4 w-4 shrink-0 text-slate-400" />
-                      )}
-                      <span className="truncate">{tab.title}</span>
-                    </button>
-
-                    {isTabOpen && (
-                      <div className="ml-3 mt-0.5 border-l border-slate-200 pl-2">
-                        {tab.groups.map((group) => {
-                          const groupKey = `${tab.title}::${group.title}`;
-                          const isGroupOpen = search ? true : Boolean(openGroups[groupKey]);
-                          return (
-                            <div key={groupKey} className="mt-0.5">
-                              <button
-                                onClick={() =>
-                                  setOpenGroups((prev) => ({
-                                    ...prev,
-                                    [groupKey]: !prev[groupKey],
-                                  }))
-                                }
-                                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left font-medium text-slate-700 transition hover:bg-slate-100"
-                              >
-                                {isGroupOpen ? (
-                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                ) : (
-                                  <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                                )}
-                                <span className="truncate">{group.title}</span>
-                              </button>
-
-                              {isGroupOpen && (
-                                <div className="ml-2.5 mt-0.5 space-y-0.5 border-l border-slate-200 pl-2">
-                                  {group.items.map((item, idx) => {
-                                    const isActive =
-                                      selected?.item.url === item.url &&
-                                      selected?.group === group.title;
-                                    return (
-                                      <button
-                                        key={`${item.name}-${idx}`}
-                                        onClick={() =>
-                                          handleSelectSheet(tab.title, group.title, item)
-                                        }
-                                        className={`flex w-full items-center gap-2 rounded-r-md border-l-2 px-2 py-1.5 text-left text-xs transition ${
-                                          isActive
-                                            ? 'border-[#0b3366] bg-blue-50/80 font-semibold text-[#0b3366]'
-                                            : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                                        }`}
-                                      >
-                                        <FileSpreadsheet
-                                          className={`h-3.5 w-3.5 shrink-0 ${
-                                            isActive ? 'text-[#0b3366]' : 'text-emerald-600'
-                                          }`}
-                                        />
-                                        <span className="truncate">{item.name}</span>
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                );
-              })
+              renderNodes(filteredTree, [], 0)
             )}
           </nav>
 
           {/* Footer User */}
           <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-slate-50/60 px-3 py-2">
             <div className="flex min-w-0 items-center gap-2">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b3366] text-xs font-bold text-white">
-                {userInitial}
-              </div>
+              {user?.image && !avatarError ? (
+                <img
+                  src={user.image}
+                  alt={user.name || 'Avatar'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setAvatarError(true)}
+                  className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-slate-200"
+                />
+              ) : (
+                <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0b3366] text-xs font-bold text-white">
+                  {userInitial}
+                </div>
+              )}
               <div className="min-w-0">
                 <p className="truncate text-xs font-medium text-slate-800">
                   {user?.name || 'Người dùng'}
@@ -445,51 +500,61 @@ export default function SheetPortalPage() {
 
       {/* KHUNG BÊN PHẢI */}
       <main className="flex flex-1 flex-col overflow-hidden border-t-2 border-t-[#0b3366]">
-        <header className="flex h-12 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-3 text-sm shadow-2xs">
-          <div className="flex items-center gap-2 overflow-hidden">
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 text-sm shadow-2xs">
+          <div className="flex min-w-0 items-center gap-2 overflow-hidden">
             {!sidebarOpen && (
               <button
                 onClick={() => setSidebarOpen(true)}
                 title="Mở menu"
-                className="rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-[#0b3366]"
+                className="hidden shrink-0 rounded-md p-1.5 text-slate-500 transition hover:bg-slate-100 hover:text-[#0b3366] md:inline-flex"
               >
                 <PanelLeftOpen className="h-4 w-4" />
               </button>
             )}
             {selected ? (
-              <div className="flex items-center gap-1.5 truncate text-xs text-slate-500 sm:text-sm">
-                <span className="rounded-md bg-[#0b3366] px-2 py-0.5 text-xs font-semibold text-white">
+              <div className="flex min-w-0 items-center gap-1.5 truncate text-xs text-slate-500 sm:text-sm">
+                {activeFactoryName && (
+                  <span className="shrink-0 font-semibold text-slate-800">
+                    {activeFactoryName}
+                  </span>
+                )}
+                <span className="shrink-0 rounded-md bg-[#0b3366] px-2 py-0.5 text-xs font-semibold text-white">
                   {selectedYear}
                 </span>
-                <span className="hidden truncate sm:inline">{selected.tab}</span>
-                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 sm:inline" />
-                <span className="hidden truncate md:inline">{selected.group}</span>
-                <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-300 md:inline" />
-                <span className="truncate font-semibold text-slate-900">{selected.item.name}</span>
+                {selected.path.map((p, idx) => (
+                  <span key={`${p}-${idx}`} className="hidden items-center gap-1.5 md:flex">
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                    <span className="truncate">{p}</span>
+                  </span>
+                ))}
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-300" />
+                <span className="truncate font-semibold text-slate-900">{selected.node.name}</span>
               </div>
             ) : (
-              <span className="text-xs text-slate-400 sm:text-sm">
-                Chọn một trang tính ở thanh bên trái để bắt đầu
+              <span className="truncate text-xs text-slate-400 sm:text-sm">
+                Chọn một bảng tính ở thanh bên trái để bắt đầu
               </span>
             )}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
-            {selected && (
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+            {selected && selected.node.url && (
               <>
                 <button
                   onClick={() => setMinimalMode((v) => !v)}
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900"
+                  title={minimalMode ? 'Hiện đầy đủ công cụ' : 'Thu gọn Sheet'}
+                  className="hidden rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 hover:text-slate-900 sm:inline-flex"
                 >
                   {minimalMode ? 'Hiện đầy đủ công cụ' : 'Thu gọn Sheet'}
                 </button>
                 <a
-                  href={formatEmbedUrl(selected.item.url, false)}
+                  href={formatEmbedUrl(selected.node.url, false, user?.email)}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="flex items-center gap-1.5 rounded-lg bg-[#0b3366] px-3 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-[#092952]"
+                  title="Mở tab mới"
+                  className="flex items-center gap-1.5 rounded-lg bg-[#0b3366] px-2.5 py-1.5 text-xs font-medium text-white shadow-2xs transition hover:bg-[#092952] sm:px-3"
                 >
-                  <span>Mở tab mới</span>
+                  <span className="hidden sm:inline">Mở tab mới</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </>
@@ -498,22 +563,33 @@ export default function SheetPortalPage() {
             {user?.isAdmin && (
               <Link
                 href="/admin"
-                className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100"
+                title="Quản trị"
+                className="flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs font-medium text-amber-800 transition hover:bg-amber-100 sm:px-2.5"
               >
                 <Settings className="h-3.5 w-3.5" />
-                <span>Quản trị</span>
+                <span className="hidden sm:inline">Quản trị</span>
               </Link>
+            )}
+
+            {!sidebarOpen && (
+              <button
+                onClick={() => setSidebarOpen(true)}
+                title="Mở menu"
+                className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 transition hover:bg-slate-50 hover:text-[#0b3366] md:hidden"
+              >
+                <ChevronDown className="h-4 w-4" />
+              </button>
             )}
           </div>
         </header>
 
         <div className="relative flex-1 bg-slate-100">
-          {selected ? (
+          {selected && selected.node.url ? (
             <iframe
-              key={`${selected.item.url}-${minimalMode}`}
-              src={formatEmbedUrl(selected.item.url, minimalMode)}
+              key={`${selected.node.url}-${minimalMode}-${user?.email || ''}`}
+              src={formatEmbedUrl(selected.node.url, minimalMode, user?.email)}
               className="h-full w-full border-0 bg-white"
-              title={selected.item.name}
+              title={selected.node.name}
             />
           ) : (
             <div className="flex h-full items-center justify-center p-6">
@@ -527,12 +603,14 @@ export default function SheetPortalPage() {
                   Xin chào{user?.name ? `, ${user.name}` : ''}!
                 </h2>
                 <p className="mt-1.5 text-sm text-slate-500">
-                  Chọn một bảng tính từ danh mục bên trái để xem và thao tác trực tiếp tại đây.
+                  Chọn nhà máy, năm và bảng tính từ danh mục bên trái để xem trực tiếp tại đây.
                 </p>
-                {selectedYear && (
+                {activeFactoryName && selectedYear && (
                   <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-[#0b3366]">
-                    <Calendar className="h-3.5 w-3.5" />
-                    <span>Đang mở dữ liệu Năm {selectedYear}</span>
+                    <Building2 className="h-3.5 w-3.5" />
+                    <span>
+                      {activeFactoryName} — Năm {selectedYear}
+                    </span>
                   </div>
                 )}
               </div>

@@ -1,12 +1,27 @@
 import { google } from 'googleapis';
 
-function getSheetsClient() {
+export function normalizePrivateKey(raw?: string): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/,$/, '')
+    .replace(/^["']|["']$/g, '')
+    .replace(/\\\\n/g, '\n')
+    .replace(/\\n/g, '\n')
+    .replace(/\r\n/g, '\n');
+}
+
+export function getSheetsClient(readonly = false) {
+  const scope = readonly
+    ? 'https://www.googleapis.com/auth/spreadsheets.readonly'
+    : 'https://www.googleapis.com/auth/spreadsheets';
+
   const auth = new google.auth.GoogleAuth({
     credentials: {
-      client_email: process.env.GOOGLE_CLIENT_EMAIL,
-      private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+      client_email: process.env.GOOGLE_CLIENT_EMAIL?.trim(),
+      private_key: normalizePrivateKey(process.env.GOOGLE_PRIVATE_KEY),
     },
-    scopes: ['https://www.googleapis.com/auth/spreadsheets'],
+    scopes: [scope],
   });
   return google.sheets({ version: 'v4', auth });
 }
@@ -16,8 +31,8 @@ export function extractSheetId(urlOrId: string): string {
   return match ? match[1] : urlOrId.trim();
 }
 
-export interface YearConfig {
-  year: string;
+export interface FactoryConfig {
+  name: string;
   url: string;
   sheetId: string;
   isDefault: boolean;
@@ -28,7 +43,7 @@ export interface AllowedUser {
   note: string;
 }
 
-// Ghi đè trước, chỉ xóa các dòng thừa phía dưới (không xóa trắng cả bảng trước khi ghi)
+// Ghi đè trước, chỉ xóa các dòng thừa phía dưới
 async function writeTableSafely(
   sheetName: string,
   newRows: string[][],
@@ -57,71 +72,120 @@ async function writeTableSafely(
   }
 }
 
-export async function getYearConfigs(): Promise<YearConfig[]> {
+// --- QUẢN LÝ NHÀ MÁY (TAB FACTORIES) ---
+export async function getFactories(): Promise<FactoryConfig[]> {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return [];
-  const sheets = getSheetsClient();
+  const sheets = getSheetsClient(true);
   const res = await sheets.spreadsheets.values.get({
     spreadsheetId: sysId,
-    range: 'Config!A2:C100',
+    range: 'Factories!A2:C100',
   });
   const rows = res.data.values || [];
   return rows
     .filter((r) => r[0] && r[1])
     .map((r) => ({
-      year: String(r[0]).trim(),
+      name: String(r[0]).trim(),
       url: String(r[1]).trim(),
       sheetId: extractSheetId(String(r[1])),
       isDefault: ['true', 'x', '1', 'yes'].includes(String(r[2] || '').trim().toLowerCase()),
     }));
 }
 
-export async function resolveTargetSheet(requestedYear?: string | null) {
-  const configs = await getYearConfigs();
-  if (configs.length === 0) return { activeConfig: null, years: [] };
-  const currentYear = new Date().getFullYear().toString();
-  const activeConfig =
-    (requestedYear ? configs.find((c) => c.year === requestedYear) : null) ||
-    configs.find((c) => c.isDefault) ||
-    configs.find((c) => c.year === currentYear) ||
-    configs[0];
+export async function resolveTargetFactory(requestedFactory?: string | null) {
+  const factories = await getFactories();
+  if (factories.length === 0) return { activeFactory: null, factories: [] };
+
+  const key = requestedFactory?.trim().toLowerCase();
+  const activeFactory =
+    (key
+      ? factories.find((f) => f.sheetId.toLowerCase() === key || f.name.toLowerCase() === key)
+      : null) || factories[0];
+
   return {
-    activeConfig,
-    years: configs.map((c) => ({ year: c.year, isDefault: c.isDefault })),
+    activeFactory,
+    factories: factories.map((f) => ({
+      name: f.name,
+      sheetId: f.sheetId,
+      isDefault: f.isDefault,
+    })),
   };
 }
 
-export async function upsertYearConfig(year: string, url: string, setAsDefault: boolean) {
-  const configs = await getYearConfigs();
-  const cleanYear = year.trim();
+export async function upsertFactory(name: string, url: string, setAsDefault: boolean) {
+  const factories = await getFactories();
+  const cleanName = name.trim();
   const cleanUrl = url.trim();
-  const existingIdx = configs.findIndex((c) => c.year === cleanYear);
+  const existingIdx = factories.findIndex(
+    (f) => f.name.toLowerCase() === cleanName.toLowerCase()
+  );
 
-  const updated = configs.map((c) => ({
-    year: c.year,
-    url: c.url,
-    isDefault: setAsDefault ? false : c.isDefault,
+  const updated = factories.map((f) => ({
+    name: f.name,
+    url: f.url,
+    isDefault: setAsDefault ? false : f.isDefault,
   }));
 
   if (existingIdx >= 0) {
     updated[existingIdx] = {
-      year: cleanYear,
+      name: cleanName,
       url: cleanUrl,
       isDefault: setAsDefault ? true : updated[existingIdx].isDefault,
     };
   } else {
     updated.push({
-      year: cleanYear,
+      name: cleanName,
       url: cleanUrl,
       isDefault: setAsDefault || updated.length === 0,
     });
   }
 
-  updated.sort((a, b) => b.year.localeCompare(a.year));
   await writeTableSafely(
-    'Config',
-    updated.map((c) => [c.year, c.url, c.isDefault ? 'TRUE' : '']),
-    configs.length,
+    'Factories',
+    updated.map((f) => [f.name, f.url, f.isDefault ? 'TRUE' : '']),
+    factories.length,
+    'C'
+  );
+}
+
+export async function deleteFactory(name: string) {
+  const factories = await getFactories();
+  const cleanName = name.trim().toLowerCase();
+  const filtered = factories.filter((f) => f.name.toLowerCase() !== cleanName);
+
+  // Nếu xóa nhầm nhà máy mặc định thì tự gán dòng đầu tiên làm mặc định
+  if (filtered.length > 0 && !filtered.some((f) => f.isDefault)) {
+    filtered[0].isDefault = true;
+  }
+
+  await writeTableSafely(
+    'Factories',
+    filtered.map((f) => [f.name, f.url, f.isDefault ? 'TRUE' : '']),
+    factories.length,
+    'C'
+  );
+}
+
+export async function saveFactoriesOrder(orderedNames: string[]) {
+  const factories = await getFactories();
+  const byName = new Map(factories.map((f) => [f.name.toLowerCase(), f]));
+
+  const reordered: FactoryConfig[] = [];
+  for (const name of orderedNames) {
+    const found = byName.get(String(name).trim().toLowerCase());
+    if (found) {
+      reordered.push(found);
+      byName.delete(found.name.toLowerCase());
+    }
+  }
+  for (const rest of byName.values()) {
+    reordered.push(rest);
+  }
+
+  await writeTableSafely(
+    'Factories',
+    reordered.map((f, idx) => [f.name, f.url, idx === 0 ? 'TRUE' : '']),
+    factories.length,
     'C'
   );
 }
@@ -131,7 +195,7 @@ export async function getAllowedUsers(): Promise<AllowedUser[]> {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return [];
   try {
-    const sheets = getSheetsClient();
+    const sheets = getSheetsClient(true);
     const res = await sheets.spreadsheets.values.get({
       spreadsheetId: sysId,
       range: 'Users!A2:B1000',
@@ -184,6 +248,7 @@ export async function removeAllowedUser(email: string) {
   );
 }
 
+// --- NHẬT KÝ ĐĂNG NHẬP (TAB LOGS) ---
 export async function appendLoginLog(email: string, name: string, role: string) {
   const sysId = process.env.SYSTEM_SHEET_ID;
   if (!sysId) return;
@@ -202,13 +267,22 @@ export async function appendLoginLog(email: string, name: string, role: string) 
 }
 
 export async function getAdminDashboardData() {
-  const sysId = process.env.SYSTEM_SHEET_ID!;
-  const sheets = getSheetsClient();
-  const [configs, users, logsRes] = await Promise.all([
-    getYearConfigs(),
+  const sysId = process.env.SYSTEM_SHEET_ID;
+  if (!sysId) throw new Error('Thiếu biến môi trường SYSTEM_SHEET_ID');
+  const sheets = getSheetsClient(true);
+  const [factories, users, logsRes] = await Promise.all([
+    getFactories().catch((err) => {
+      console.error('Lỗi đọc tab Factories:', err);
+      return [];
+    }),
     getAllowedUsers(),
-    sheets.spreadsheets.values.get({ spreadsheetId: sysId, range: 'Logs!A2:D100' }),
+    sheets.spreadsheets.values
+      .get({ spreadsheetId: sysId, range: 'Logs!A2:D100' })
+      .catch((err) => {
+        console.error('Lỗi đọc tab Logs:', err);
+        return { data: { values: [] } };
+      }),
   ]);
   const logs = (logsRes.data.values || []).reverse();
-  return { configs, users, logs };
+  return { factories, users, logs };
 }
